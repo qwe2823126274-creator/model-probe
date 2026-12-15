@@ -279,7 +279,7 @@ wheels = [
 ]
 
 [[package]]
-name = "model-probe"
+name = "llm-model-probe"
 version = "0.1.0"
 source = { editable = "." }
 

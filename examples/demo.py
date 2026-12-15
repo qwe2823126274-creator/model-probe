@@ -1,6 +1,6 @@
 """See model-probe catch a delisted model, end to end, without any API key.
 
-    pip install model-probe httpx
+    pip install llm-model-probe httpx
     python examples/demo.py
     model-probe report --db demo.db
 

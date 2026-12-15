@@ -16,8 +16,10 @@ model you depend on disappears. It also tells you exactly which call sites need 
 ## Quick start
 
 ```bash
-pip install model-probe
+pip install llm-model-probe
 ```
+
+(The package is `llm-model-probe` on PyPI; you import it as `model_probe`, and the command is `model-probe`.)
 
 ```python
 import model_probe

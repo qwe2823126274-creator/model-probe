@@ -1,5 +1,5 @@
 [project]
-name = "model-probe"
+name = "llm-model-probe"
 version = "0.1.0"
 description = "Know which LLM models your app calls, and find out the moment a provider drops one."
 readme = "README.md"

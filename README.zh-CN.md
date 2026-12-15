@@ -15,8 +15,10 @@
 ## 上手
 
 ```bash
-pip install model-probe
+pip install llm-model-probe
 ```
+
+PyPI 上的包名是 `llm-model-probe`；代码里 `import model_probe`，命令是 `model-probe`。
 
 ```python
 import model_probe
