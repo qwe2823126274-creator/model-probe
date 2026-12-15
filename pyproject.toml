@@ -15,6 +15,11 @@ classifiers = [
     "Topic :: System :: Monitoring",
 ]
 
+[project.urls]
+Homepage = "https://github.com/qwe2823126274-creator/model-probe"
+Issues = "https://github.com/qwe2823126274-creator/model-probe/issues"
+Changelog = "https://github.com/qwe2823126274-creator/model-probe/blob/main/CHANGELOG.md"
+
 [project.scripts]
 model-probe = "model_probe.cli:main"
 

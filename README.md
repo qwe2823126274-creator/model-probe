@@ -2,7 +2,7 @@
 
 **Know which LLM models your app calls, and find out the moment a provider drops one.**
 
-[中文说明](README.zh-CN.md)
+[中文说明](https://github.com/qwe2823126274-creator/model-probe/blob/main/README.zh-CN.md)
 
 Providers retire models on a schedule, and gateways/routers sometimes drop them with no notice at all.
 Usually you find out when production starts returning `404 model_not_found`. model-probe is one line in your
@@ -48,7 +48,7 @@ Delisted models you still call. Switch them to another model, then run:
 
 `report` exits with code **1** while you still call a delisted model, so you can drop it into CI or a cron job.
 
-To see it work without an API key, run [`examples/demo.py`](examples/demo.py). It starts a fake provider on
+To see it work without an API key, run [`examples/demo.py`](https://github.com/qwe2823126274-creator/model-probe/blob/main/examples/demo.py). It starts a fake provider on
 localhost, retires a model mid-run, and shows the warning, the callback and the report.
 
 ## Getting told
