@@ -24,15 +24,22 @@ RECENT_S = 7200.0        # scheduled checks only cover providers this process ca
 current: "Checker | None" = None
 
 
+def _after_fork_in_child() -> None:
+    if current is not None:
+        current._after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
+
+
 class Checker:
     def __init__(self, db_path: str, on_delisted=None, check_interval: float = 86400.0,
                  flush_interval: float = 30.0, max_keys: int = 2000, fetch=None):
         self.db_path, self.on_delisted = db_path, on_delisted
         self.check_interval, self.flush_interval, self.max_keys = check_interval, flush_interval, max_keys
         self._fetch = fetch or _catalog.fetch
-        self._lock = threading.Lock()       # buffer
-        self._tick_lock = threading.Lock()  # one tick at a time (background thread, tests, exit)
-        self._wake = threading.Event()
+        self._new_locks()
         self._buf: dict[tuple, dict] = {}
         self._wanted: dict[tuple, str] = {}
         self._last_signal: dict[tuple, float] = {}
@@ -40,10 +47,22 @@ class Checker:
         self._pid: int | None = None
         self._stopped = False
         self._warned = False
+        self._write_warned = False
         self._store: Store | None = None
         self._store_pid: int | None = None
         self._open_store()  # open now so a bad path is reported at watch() time, not later
         atexit.register(self._at_exit)
+
+    def _new_locks(self) -> None:
+        self._lock = threading.Lock()        # buffer (request path)
+        self._flush_lock = threading.Lock()  # writing calls to the db: the only thing exit waits for
+        self._tick_lock = threading.Lock()   # catalog checks, which may take a while on the network
+        self._wake = threading.Event()
+
+    def _after_fork(self) -> None:
+        """A fork while our thread held a lock would leave it held forever in the child: start clean."""
+        self._new_locks()
+        self._buf, self._wanted, self._known, self._pid = {}, {}, set(), None
 
     # ---------- sink interface (called on the request path; must be cheap) ----------
 
@@ -98,25 +117,39 @@ class Checker:
 
     def tick(self, catalogs: bool = True) -> None:
         """Write buffered calls, then fetch and judge whatever catalogs are due. Never raises."""
+        self._flush()  # usage first: the judgement below only looks at models already in the db
+        if not catalogs:
+            return
         with self._tick_lock:
             try:
-                self._tick(catalogs)
+                self._check()
             except Exception:
-                log.debug("model-probe: background tick failed", exc_info=True)
+                log.debug("model-probe: catalog check failed", exc_info=True)
 
-    def _tick(self, catalogs: bool) -> None:
+    def _flush(self) -> None:
+        with self._flush_lock:
+            with self._lock:
+                buf, self._buf = self._buf, {}
+            store = self._open_store()
+            if store is None or not buf:
+                return
+            try:
+                store.write_usage([{
+                    "protocol": key[0], "host": key[1], "key_fp": key[2], "model": key[3],
+                    "capabilities": list(key[4]), "call_site": site, **agg} for (key, site), agg in buf.items()])
+            except Exception as e:
+                if not self._write_warned:
+                    self._write_warned = True
+                    log.warning("model-probe: can't write to %s (%s); some model calls were not recorded",
+                                self.db_path, e)
+                else:
+                    log.debug("model-probe: write failed again", exc_info=True)
+
+    def _check(self) -> None:
         with self._lock:
-            buf, self._buf = self._buf, {}
             wanted, self._wanted = self._wanted, {}
         store = self._open_store()
         if store is None:
-            return
-        if buf:
-            # usage first: the judgement below only looks at models already in the db
-            store.write_usage([{
-                "protocol": key[0], "host": key[1], "key_fp": key[2], "model": key[3], "capabilities": list(key[4]),
-                "call_site": site, **agg} for (key, site), agg in buf.items()])
-        if not catalogs:
             return
         now = time.time()
         jobs = [(sid, "signal") for sid in wanted]
@@ -152,13 +185,13 @@ class Checker:
             return None
 
     def _at_exit(self) -> None:
-        self.tick(catalogs=False)  # don't fetch catalogs at exit: it would slow the app's shutdown
+        self._flush()  # only the write: never wait for a catalog fetch at exit
 
     def stop(self) -> None:
         self._stopped = True
         self._wake.set()
         atexit.unregister(self._at_exit)
-        self.tick(catalogs=False)
+        self._flush()
         if self._store is not None and self._store_pid == os.getpid():
             self._store.close()
         self._store = None

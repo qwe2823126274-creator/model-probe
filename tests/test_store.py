@@ -115,3 +115,11 @@ def test_claim_due(store):
     store.apply_catalog(other, cat(complete=False, error="boom"), T0 + 2, "scheduled")
     assert store.claim_due([SID, other], interval_s=DAY, ts=T0 + 3602) == [other]  # failures retry within an hour
     assert store.claim_due([SID], interval_s=DAY, ts=T0 + DAY + 2) == [SID]
+
+
+def test_seen_in_another_list_url_does_not_count(store):
+    """Gemini /v1beta lists preview models that /v1 doesn't: a /v1 list can't prove a /v1beta model is gone."""
+    use(store, "preview", T0)
+    store.apply_catalog(SID, {**cat("preview", "m"), "list_url": "https://h/v1beta/models"}, T0, "scheduled")
+    assert store.apply_catalog(SID, {**cat("m"), "list_url": "https://h/v1/models"}, T0 + 1, "scheduled") == []
+    assert len(store.apply_catalog(SID, {**cat("m"), "list_url": "https://h/v1beta/models"}, T0 + 2, "scheduled")) == 1

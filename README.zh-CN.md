@@ -74,7 +74,7 @@ model_probe.watch(on_delisted=on_delisted)
 
 - API key 不写盘，也不发到任何别的地方，只会照你程序原来的方式发回同一家供应商的 `/models` 接口，全程只在进程内存里。
 - 库里存的是：地址、模型名、调用位置、次数、错误信息前 200 字，以及 key 的**指纹**（SHA-256 前 8 字节），
-  用来区分不同 key 的调用。不想存指纹就用 `watch(key_fingerprint=False)`。
+  用来区分不同 key 的调用。不想存指纹就用 `watch(key_fingerprint=False)`。关掉指纹后，库里分不清不同的 key；同一个进程用多个 key 调同一个地址时，不对这个地址做下架判断，因为不同 key 看到的模型清单可能不一样。
 - 提示词、回复、请求体一律不存。
 - model-probe 额外产生的网络请求只有上面说的 `/models`。
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 import time
 
@@ -77,7 +78,11 @@ def main(argv: list[str] | None = None) -> int:
     if not os.path.exists(args.db):
         print(f"{args.db} not found. Call model_probe.watch() in your app first, or pass --db.", file=sys.stderr)
         return 2
-    store = Store(args.db)
+    try:
+        store = Store(args.db, readonly=args.cmd == "report")
+    except sqlite3.Error as e:
+        print(f"can't read {args.db}: {e}", file=sys.stderr)
+        return 2
     try:
         if args.cmd == "report":
             return _report(store, args.days, args.json)

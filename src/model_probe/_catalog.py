@@ -7,6 +7,7 @@ Keys never leave the process: auth headers live only in ``_sources``; nothing bu
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import urllib.request
@@ -30,10 +31,20 @@ class Source:
     headers: dict[str, str]
     last_used: float
     list_urls: set[str] = field(default_factory=set)  # every list URL seen for this source; more than one = can't judge
+    keys: set[str] = field(default_factory=set)  # in-memory key fingerprints; more than one = can't judge
 
 
 _sources: dict[SourceId, Source] = {}
 _lock = threading.Lock()
+
+
+def _reset_lock_in_child() -> None:
+    global _lock
+    _lock = threading.Lock()  # a fork while another thread held it would leave it locked forever
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_lock_in_child)
 
 
 def _hget(headers, name: str) -> str:
@@ -67,8 +78,11 @@ def _derive(protocol: str, url: str, headers) -> tuple[str, dict[str, str]] | No
     return None
 
 
-def remember(protocol: str, url: str, headers, key_fp: str) -> SourceId | None:
-    """Register the model-list source for this call; keep only the latest auth headers per source."""
+def remember(protocol: str, url: str, headers, key_fp: str, raw_fp: str | None = None) -> SourceId | None:
+    """Register the model-list source for this call; keep only the latest auth headers per source.
+
+    ``raw_fp`` tells keys apart even when ``key_fp`` is blank (fingerprints turned off).
+    """
     d = _derive(protocol, url, headers)
     if d is None:
         return None
@@ -78,8 +92,9 @@ def remember(protocol: str, url: str, headers, key_fp: str) -> SourceId | None:
     with _lock:
         if sid not in _sources and len(_sources) >= MAX_SOURCES:
             del _sources[min(_sources, key=lambda s: _sources[s].last_used)]
-        seen = _sources[sid].list_urls if sid in _sources else set()
-        _sources[sid] = Source(list_url, hdrs, now, seen | {list_url})
+        old = _sources.get(sid)
+        urls, keys = (old.list_urls, old.keys) if old else (set(), set())
+        _sources[sid] = Source(list_url, hdrs, now, urls | {list_url}, keys | {key_fp if raw_fp is None else raw_fp})
     return sid
 
 
@@ -114,6 +129,8 @@ def _page(protocol: str, data: dict) -> tuple[list[str], str | None]:
         return [str(m["id"]) for m in data.get("data") or [] if m.get("id")], None
     if protocol == "anthropic":
         ids = [str(m["id"]) for m in data.get("data") or [] if m.get("id")]
+        if data.get("has_more") and not data.get("last_id"):
+            raise ValueError("list says there is more but gives no cursor")
         nxt = data.get("last_id") if data.get("has_more") else None
         return ids, (f"after_id={quote(str(nxt))}" if nxt else None)
     if protocol == "gemini":
@@ -125,15 +142,18 @@ def _page(protocol: str, data: dict) -> tuple[list[str], str | None]:
 
 def fetch(sid: SourceId, *, timeout: float = 15.0, opener=None) -> dict:
     """Fetch one model list. Never raises: anything short of a full list gives complete=False and no models."""
-    out = {"complete": False, "models": [], "error": ""}
+    out = {"complete": False, "models": [], "error": "", "list_url": ""}
     opener = opener or _open
     try:
         with _lock:
             src = _sources.get(sid)
         if src is None:
             raise ValueError("this source was never seen in this process")
+        out["list_url"] = src.list_url.split("?", 1)[0]  # no query: Gemini keys live there
         if len(src.list_urls) > 1:
             raise ValueError("several model-list URLs for one source (gateway routing by path?); can't judge")
+        if len(src.keys) > 1:
+            raise ValueError("several API keys share this source (key_fingerprint=False?); can't judge")
         ids: list[str] = []
         url = src.list_url
         for _ in range(MAX_PAGES):

@@ -48,9 +48,12 @@ def classify(method: str, host: str, path: str) -> str | None:
 
 
 def key_fp(headers, query: str) -> str:
-    """First 8 bytes of the key's SHA-256. The key itself never leaves the process."""
-    if not _key_fingerprint:
-        return ""
+    """First 8 bytes of the key's SHA-256 (what gets stored; empty with key_fingerprint=False)."""
+    return _raw_fp(headers, query) if _key_fingerprint else ""
+
+
+def _raw_fp(headers, query: str) -> str:
+    """The same fingerprint regardless of the setting: kept in memory only, to tell keys apart."""
     key = headers.get("authorization") or headers.get("x-api-key") or headers.get("x-goog-api-key")
     if not key and query:
         key = (parse_qs(query).get("key") or [""])[0]
@@ -153,22 +156,31 @@ def call_site() -> str:
 
 # ---------- responses ----------
 
+_URL_QUERY = re.compile(r"(https?://[^\s?'\"]+)\?[^\s'\"]*")
+_SECRETS = re.compile(r"(?i)\b(key|api_key|apikey|access_token|token)=[^&\s'\"]+|\bbearer\s+\S+|\bsk-[\w-]{6,}")
+
+
+def redact(text: str) -> str:
+    """Drop URL query strings and anything key-shaped from an error message before it is stored."""
+    return _SECRETS.sub("***", _URL_QUERY.sub(r"\1?***", text))
+
+
 def error_info(content: bytes) -> tuple[str, str]:
     """Error code and the first 200 characters of the error message from an error response."""
     try:
         d = json.loads(content)
     except (ValueError, TypeError):
-        return "", content[:200].decode("utf-8", "replace")
+        return "", redact(content[:400].decode("utf-8", "replace"))[:200]
     if isinstance(d, list) and d:  # Gemini streaming endpoints return errors as an array
         d = d[0]
     err = d.get("error", d) if isinstance(d, dict) else {}
     if isinstance(err, str):
-        return "", err[:200]
+        return "", redact(err)[:200]
     if not isinstance(err, dict):
         return "", ""
     c = err.get("code")
     code = c if isinstance(c, str) and c else (err.get("type") or err.get("status") or c or "")
-    return str(code)[:64], str(err.get("message") or "")[:200]
+    return str(code)[:64], redact(str(err.get("message") or ""))[:200]
 
 
 # ---------- wrapping send ----------
@@ -181,8 +193,9 @@ def _inspect_httpx(request):
         body = request.content
     except Exception:  # streaming request body not read yet: leave it alone
         body = b""
-    key = parse_request(request.method, url.host, url.path, url.query.decode(), request.headers, body)
-    return key and (key, call_site(), _remember(key, str(url), request.headers))
+    query = url.query.decode()
+    key = parse_request(request.method, url.host, url.path, query, request.headers, body)
+    return key and (key, call_site(), _remember(key, str(url), request.headers, query))
 
 
 def _inspect_requests(request):
@@ -191,13 +204,13 @@ def _inspect_requests(request):
     u = urlsplit(request.url)
     body = request.body if isinstance(request.body, (bytes, str)) else b""
     key = parse_request(request.method, u.hostname or "", u.path, u.query, request.headers, body)
-    return key and (key, call_site(), _remember(key, request.url, request.headers))
+    return key and (key, call_site(), _remember(key, request.url, request.headers, u.query))
 
 
-def _remember(key: tuple, url: str, headers):
+def _remember(key: tuple, url: str, headers, query: str):
     """Register where this provider's model list lives (auth headers stay in memory only)."""
     try:
-        return _catalog.remember(key[0], url, headers, key[2])
+        return _catalog.remember(key[0], url, headers, key[2], _raw_fp(headers, query))
     except Exception:
         log.debug("model-probe: failed to register the catalog source", exc_info=True)
         return None
@@ -265,7 +278,7 @@ def _wrap_async(orig):
 def _record_exc(info, e: BaseException):
     sink = _sink
     if sink is not None:
-        sink.record(info[0], info[1], 0, type(e).__name__, str(e)[:200], info[2])
+        sink.record(info[0], info[1], 0, type(e).__name__, redact(str(e))[:200], info[2])
 
 
 def _targets():

@@ -8,3 +8,6 @@ build/
 .model-probe.db*
 .DS_Store
 demo.db*
+*.db
+*.db-shm
+*.db-wal

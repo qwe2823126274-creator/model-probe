@@ -212,3 +212,26 @@ def test_overlong_ids_dropped():
 def test_gateway_503_wording_is_not_a_signal():
     """An outage message that happens to mention "model" must not trigger a catalog check."""
     assert not _catalog.is_delist_signal(503, "", "no healthy account supports this model")
+
+
+def test_anthropic_has_more_without_cursor_incomplete():
+    sid = _catalog.remember("anthropic", "https://gw.example/v1/messages", {"x-api-key": "a"}, "fp")
+    cat = _catalog.fetch(sid, opener=opener_for({"/v1/models": (200, {"data": [{"id": "c1"}], "has_more": True})}))
+    assert cat["complete"] is False
+
+
+def test_list_url_reported_without_key():
+    sid = _catalog.remember(
+        "gemini", "https://generativelanguage.googleapis.com/v1beta/models/g:generateContent?key=SECRET", {}, "fp")
+    cat = _catalog.fetch(sid, opener=opener_for({"/v1beta/models": (200, {"models": [{"name": "models/g"}]})}))
+    assert cat["list_url"] == "https://generativelanguage.googleapis.com/v1beta/models"
+
+
+def test_several_keys_same_source_incomplete():
+    """With fingerprints off every key looks the same; two keys can see different lists, so don't judge."""
+    url = "https://h.example/v1/chat/completions"
+    a = _catalog.remember("openai", url, {"authorization": "Bearer A"}, "", "fpA")
+    b = _catalog.remember("openai", url, {"authorization": "Bearer B"}, "", "fpB")
+    assert a == b
+    cat = _catalog.fetch(a, opener=opener_for({"/v1/models": (200, {"data": [{"id": "m"}]})}))
+    assert cat["complete"] is False and "keys" in cat["error"]

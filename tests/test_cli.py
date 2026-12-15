@@ -81,3 +81,20 @@ def test_old_delisting_outside_window_does_not_fail(db, capsys):
 def test_missing_db_message(tmp_path, capsys):
     assert main(["report", "--db", str(tmp_path / "nope.db")]) == 2
     assert "model_probe.watch()" in capsys.readouterr().err
+
+
+def test_report_on_read_only_db(db, capsys):
+    import os
+    os.chmod(db, 0o444)
+    try:
+        assert main(["report", "--db", db]) == 1  # still a real answer: gpt-gone is delisted
+    finally:
+        os.chmod(db, 0o644)
+    assert "gpt-gone" in capsys.readouterr().out
+
+
+def test_report_on_broken_db_exits_2(tmp_path, capsys):
+    p = tmp_path / "junk.db"
+    p.write_bytes(b"this is not sqlite" * 100)
+    assert main(["report", "--db", str(p)]) == 2
+    assert "junk.db" in capsys.readouterr().err

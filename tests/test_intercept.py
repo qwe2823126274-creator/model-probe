@@ -251,3 +251,35 @@ async def test_httpx2_clients(sink):
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as c:
         await c.post("https://router.example.com/v1/chat/completions", json={"model": "m-async"})
     assert sorted(sink.models()) == ["m-async", "m-sync"]
+
+
+def test_key_in_exception_message_not_recorded(sink):
+    """requests/urllib3 connection errors quote the full URL, Gemini's ?key= included."""
+    def boom(request):
+        raise httpx.ConnectError(f"Max retries exceeded with url: {request.url} (Caused by timeout)")
+
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-x:generateContent?key=AIzaSECRETKEY123"
+    with httpx.Client(transport=httpx.MockTransport(boom)) as c, pytest.raises(httpx.ConnectError):
+        c.post(url, json={})
+    assert sink.rows and "AIzaSECRETKEY123" not in json.dumps(sink.rows)
+
+
+def test_key_echoed_in_error_body_not_recorded():
+    _, msg = _intercept.error_info(
+        b'{"error":{"message":"bad url https://h/v1/x?key=AIzaSECRET&alt=sse with Bearer sk-abcdefghijkl"}}')
+    assert "AIzaSECRET" not in msg and "sk-abcdefghijkl" not in msg and "bad url" in msg
+
+
+def test_fingerprint_off_still_tells_keys_apart_in_memory():
+    s = Collect()
+    _intercept.install(s, key_fingerprint=False)
+    try:
+        with httpx.Client(transport=httpx.MockTransport(ok_handler)) as c:
+            for k in ("A", "B"):
+                c.post("https://api.example.com/v1/chat/completions", headers={"Authorization": f"Bearer {k}"},
+                       json={"model": "m"})
+        sid = s.rows[0]["sid"]
+        assert sid[2] == "" and len(_catalog._sources[sid].keys) == 2
+    finally:
+        _intercept.uninstall()
+        _catalog._sources.clear()

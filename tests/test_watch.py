@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import sqlite3
+import time
 import subprocess
 import sys
 import threading
@@ -20,6 +22,7 @@ class Provider:
     def __init__(self):
         self.models = {"gpt-a", "gpt-b"}
         self.list_hits = 0
+        self.list_delay = 0.0
         prov = self
 
         class H(BaseHTTPRequestHandler):
@@ -33,6 +36,7 @@ class Provider:
 
             def do_GET(self):
                 prov.list_hits += 1
+                time.sleep(prov.list_delay)
                 self._send(200, {"data": [{"id": m} for m in sorted(prov.models)]})
 
             def do_POST(self):
@@ -46,6 +50,7 @@ class Provider:
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1/chat/completions"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -174,3 +179,54 @@ def test_atexit_flush_short_script(prov, tmp_path):
     code = f"import httpx, model_probe; model_probe.watch(db={db!r}); httpx.post({prov.url!r}, json={{'model': 'gpt-b'}})"
     subprocess.run([sys.executable, "-c", code], check=True, timeout=30, env={**os.environ})
     assert report(db)[0]["model"] == "gpt-b"
+
+
+def test_unwatch_does_not_wait_for_a_slow_catalog(prov, tmp_path):
+    db = str(tmp_path / "p.db")
+    prov.list_delay = 5.0
+    model_probe.watch(db=db)
+    prov.call("gpt-a")  # new provider: the background thread starts the (slow) baseline fetch
+    time.sleep(0.5)
+    t = time.monotonic()
+    model_probe.unwatch()
+    assert time.monotonic() - t < 2
+    assert report(db)[0]["calls"] == 1
+
+
+def test_write_failure_after_start_warns_once(prov, tmp_path, caplog, monkeypatch):
+    model_probe.watch(db=str(tmp_path / "p.db"))
+    store = _checker.current._open_store()
+
+    def locked(rows):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "write_usage", locked)
+    with caplog.at_level(logging.WARNING, logger="model_probe"):
+        for _ in range(2):
+            prov.call("gpt-a")
+            _checker.current.tick()
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_fork_while_locks_held_does_not_hang(tmp_path):
+    """A fork while the background thread holds a lock must not leave the child stuck on it forever."""
+    model_probe.watch(db=str(tmp_path / "p.db"))
+    c = _checker.current
+    held = [c._tick_lock, c._lock, _catalog._lock]
+    for lock in held:
+        lock.acquire()
+    try:
+        pid = os.fork()
+        if pid == 0:
+            ok = False
+            try:
+                cc = _checker.current
+                ok = all(lk.acquire(timeout=2) for lk in (cc._tick_lock, cc._flush_lock, cc._lock, _catalog._lock))
+            finally:
+                os._exit(0 if ok else 1)
+    finally:
+        for lock in held:
+            lock.release()
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0

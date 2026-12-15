@@ -7,6 +7,7 @@ processes judging the same catalog open at most one delist record between them.
 from __future__ import annotations
 
 import json
+import pathlib
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -28,9 +29,9 @@ CREATE TABLE IF NOT EXISTS catalog_checks (
     PRIMARY KEY (protocol, host, key_fp)
 );
 CREATE TABLE IF NOT EXISTS catalog_seen (
-    protocol TEXT NOT NULL, host TEXT NOT NULL, key_fp TEXT NOT NULL, model TEXT NOT NULL,
+    protocol TEXT NOT NULL, host TEXT NOT NULL, key_fp TEXT NOT NULL, list_url TEXT NOT NULL, model TEXT NOT NULL,
     first_seen REAL NOT NULL, last_seen REAL NOT NULL,
-    PRIMARY KEY (protocol, host, key_fp, model)
+    PRIMARY KEY (protocol, host, key_fp, list_url, model)
 );
 CREATE TABLE IF NOT EXISTS delisted (
     id INTEGER PRIMARY KEY, protocol TEXT NOT NULL, host TEXT NOT NULL, key_fp TEXT NOT NULL, model TEXT NOT NULL,
@@ -44,9 +45,14 @@ _SRC = "protocol = ? AND host = ? AND key_fp = ?"
 
 
 class Store:
-    def __init__(self, path: str):
+    def __init__(self, path: str, readonly: bool = False):
         self.path = path
         self._lock = threading.Lock()
+        if readonly:  # the CLI: never write, so a read-only file or mount still reports
+            uri = pathlib.Path(path).absolute().as_uri() + "?mode=ro"
+            self._db = sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None, check_same_thread=False)
+            self._db.execute("SELECT 1 FROM usage LIMIT 1")  # fail now, not mid-report, on a non-model-probe file
+            return
         self._db = sqlite3.connect(path, timeout=5.0, isolation_level=None, check_same_thread=False)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA busy_timeout=5000")
@@ -126,7 +132,7 @@ class Store:
             )
             if not cat["complete"]:
                 return []
-            listed = set(cat["models"])
+            listed, list_url = set(cat["models"]), cat.get("list_url", "")
             in_use = {m for (m,) in db.execute(
                 f"SELECT DISTINCT model FROM usage WHERE {_SRC} AND last_seen >= ?", (*sid, ts - IN_USE_WINDOW))}
             still_open = dict(db.execute(
@@ -135,8 +141,8 @@ class Store:
             for m in sorted(in_use | set(still_open)):
                 open_id = still_open.get(m)
                 if m in listed:
-                    db.execute("INSERT INTO catalog_seen VALUES (?,?,?,?,?,?) "
-                               "ON CONFLICT DO UPDATE SET last_seen = excluded.last_seen", (*sid, m, ts, ts))
+                    db.execute("INSERT INTO catalog_seen VALUES (?,?,?,?,?,?,?) "
+                               "ON CONFLICT DO UPDATE SET last_seen = excluded.last_seen", (*sid, list_url, m, ts, ts))
                     if open_id is None:
                         continue
                     db.execute("INSERT OR IGNORE INTO seen_again VALUES (?, ?)", (open_id, ts))
@@ -149,7 +155,9 @@ class Store:
                 if open_id is not None:
                     db.execute("DELETE FROM seen_again WHERE delisted_id = ?", (open_id,))
                     continue
-                if db.execute(f"SELECT 1 FROM catalog_seen WHERE {_SRC} AND model = ?", (*sid, m)).fetchone() is None:
+                # only a list from the same URL counts: /v1beta and /v1, or a path-routing gateway, list different models
+                if db.execute(f"SELECT 1 FROM catalog_seen WHERE {_SRC} AND list_url = ? AND model = ?",
+                              (*sid, list_url, m)).fetchone() is None:
                     continue  # never in this catalog: an alias or a typo, not a delisting
                 cur = db.execute("INSERT OR IGNORE INTO delisted (protocol, host, key_fp, model, detected_at, trigger) "
                                  "VALUES (?,?,?,?,?,?)", (*sid, m, ts, trigger))
@@ -185,7 +193,7 @@ class Store:
                 (ts - days * 86400,)).fetchall()
             checks = {r[:3]: r[3:] for r in self._db.execute(
                 "SELECT protocol, host, key_fp, last_attempt, last_complete, error FROM catalog_checks")}
-            seen = set(self._db.execute("SELECT protocol, host, key_fp, model FROM catalog_seen").fetchall())
+            seen = set(self._db.execute("SELECT DISTINCT protocol, host, key_fp, model FROM catalog_seen").fetchall())
             open_ = {r[:4]: r[4:] for r in self._db.execute(
                 "SELECT protocol, host, key_fp, model, detected_at, acked_at FROM delisted WHERE resolved_at IS NULL")}
         out: dict[tuple, dict] = {}

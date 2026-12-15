@@ -93,7 +93,9 @@ through it, so each provider's list is fetched once per interval, and each delis
   endpoint, exactly as your app already sends them. They live in process memory only.
 - The database stores host, model name, call site, counts, the first 200 characters of error messages, and a
   key *fingerprint* (first 8 bytes of SHA-256), so calls made with different keys can be told apart. Disable the
-  fingerprint with `watch(key_fingerprint=False)`.
+  fingerprint with `watch(key_fingerprint=False)`. With fingerprints off, model-probe can't tell your keys apart
+  on disk. If one process calls a host with several keys it won't judge that host's list, because different keys
+  can see different models.
 - Prompts, responses and request bodies are never stored.
 - The only network traffic model-probe adds is that `/models` request.
 
