@@ -7,3 +7,4 @@ build/
 *.egg-info/
 .model-probe.db*
 .DS_Store
+demo.db*
